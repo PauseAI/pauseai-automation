@@ -3,8 +3,9 @@ import { runPayingSync } from "../../lib/paying-sync-live";
 import { SYNC_TOKEN_HEADER, isSyncTokenValid } from "../../lib/sync-trigger";
 
 // Netlify answers 202 at once and runs this for up to 15 minutes, and retries
-// it twice if it throws. Only a failed Stripe listing, which wrote nothing,
-// throws; other failures are logged and alerted, and the next day's run retries.
+// it twice if it throws. Only a run that wrote nothing throws (a failed Stripe
+// listing, or the CRM settings unset); other failures are logged and alerted,
+// and the next day's run retries.
 export const config = { background: true };
 
 export default async (request: Request) => {

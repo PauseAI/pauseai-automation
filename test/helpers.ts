@@ -1,5 +1,4 @@
 import type Stripe from "stripe";
-import type { AirtableClock } from "../lib/airtable-paying";
 
 export const REC = "rec" + "A".repeat(14);
 export const REC2 = "rec" + "B".repeat(14);
@@ -29,17 +28,3 @@ export const session = (id: string, subscriptionId: string | null, memberId: str
   client_reference_id: memberId,
 });
 
-/** A clock whose sleep advances time at once, recording each sleep. */
-export function fakeClock(start = 0): AirtableClock & { sleeps: number[]; starts: number[] } {
-  let now = start;
-  const clock = {
-    sleeps: [] as number[],
-    starts: [] as number[],
-    now: () => now,
-    sleep: async (ms: number) => {
-      clock.sleeps.push(ms);
-      now += ms;
-    },
-  };
-  return clock;
-}

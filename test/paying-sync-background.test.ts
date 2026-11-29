@@ -23,7 +23,7 @@ describe("paying-sync-background", () => {
 
   it("returns normally otherwise", async () => {
     vi.stubEnv("STRIPE_API_KEY", "sk_test");
-    runPayingSync.mockResolvedValueOnce({ discovery: "ok", crm: "failed", airtable: "failed" });
+    runPayingSync.mockResolvedValueOnce({ discovery: "ok", crm: "failed" });
     await expect(call()).resolves.toBeUndefined();
   });
 
