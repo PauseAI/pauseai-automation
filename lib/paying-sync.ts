@@ -50,13 +50,9 @@ export interface SyncDeps {
   now?: () => number;
 }
 
-export interface SyncSummary {
-  dryRun: boolean;
-  discovery: "ok" | "failed";
-  set?: PayingSet;
-  /** `skipped` when listing from Stripe failed. */
-  crm: ReconcileResult | "skipped" | "failed";
-}
+export type SyncSummary =
+  | { dryRun: boolean; discovery: "failed" }
+  | { dryRun: boolean; discovery: "ok"; set: PayingSet; crm: ReconcileResult | "failed" };
 
 /**
  * Makes CiviCRM hold exactly the members who pay now, as Stripe says: the
@@ -71,12 +67,12 @@ export async function syncPaying(deps: SyncDeps): Promise<SyncSummary> {
     for await (const subscription of deps.listSubscriptions(deps.deadline)) subscriptions.push(subscription);
     const sessionIds = await memberIdsBySubscription(deps.listSessions(deps.deadline));
     // paginate checks the deadline before each page, so a last page can still end past it.
-    if ((deps.now ?? Date.now)() >= deps.deadline) throw new Error("Deadline passed listing from Stripe");
+    if ((deps.now ?? Date.now)() >= deps.deadline) throw new Error("Deadline passed while listing from Stripe");
     set = buildPayingSet(subscriptions, sessionIds, deps.productId);
   } catch (error) {
     console.error(`${tag}: listing from Stripe failed, nothing written:`, error);
     deps.alert(`${tag}: listing from Stripe failed or ran past the deadline; nothing written`);
-    return { dryRun: deps.dryRun, discovery: "failed", crm: "skipped" };
+    return { dryRun: deps.dryRun, discovery: "failed" };
   }
   for (const { subscription, ids } of set.conflicting) {
     console.warn(`${tag}: subscription ${subscription}: checkout sessions name different ids ${JSON.stringify(ids)}`);
@@ -118,7 +114,6 @@ export async function syncPaying(deps: SyncDeps): Promise<SyncSummary> {
     console.log(`${tag}: CiviCRM unresolved: ${JSON.stringify(crm.unresolved)}`);
     if (crm.failed.length > 0) console.error(`${tag}: CiviCRM failed writes: ${JSON.stringify(crm.failed)}`);
   }
-  // Everything a person needs to review before the first real run.
   if (deps.dryRun && typeof crm === "object") console.log(`${tag}: CiviCRM answer: ${JSON.stringify(crm.answer)}`);
 
   // A payer the CRM does not record must never be silent.

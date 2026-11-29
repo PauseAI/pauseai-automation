@@ -8,10 +8,7 @@ import { paginate, syncPaying, type SyncSummary } from "./paying-sync";
 // listing included, stays within this, so it can always log its summary.
 const RUN_BUDGET_MS = 12 * 60_000;
 
-/**
- * Runs the paying sync against Stripe and CiviCRM, configured from the
- * environment. Without the CRM settings it alerts and throws, writing nothing.
- */
+/** Runs the paying sync against Stripe and CiviCRM, configured from the environment. */
 export async function runPayingSync(): Promise<SyncSummary> {
   const deadline = Date.now() + RUN_BUDGET_MS;
   const crm = crmConfigFromEnv();

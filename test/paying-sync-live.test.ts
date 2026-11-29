@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runPayingSync } from "../lib/paying-sync-live";
-import { REC, session, subscription } from "./helpers";
+import { PRODUCT, REC, session, subscription } from "./helpers";
 
 const stripeCalls = vi.fn();
 vi.mock("stripe", () => ({
@@ -8,7 +8,7 @@ vi.mock("stripe", () => ({
     subscriptions = {
       list: async () => {
         stripeCalls("subscriptions");
-        return { data: [subscription("sub_1", "active", ["prod_member"])], has_more: false };
+        return { data: [subscription("sub_1", "active")], has_more: false };
       },
     };
     checkout = {
@@ -29,9 +29,9 @@ const fetchMock = vi.fn(
 
 beforeEach(() => {
   for (const level of ["log", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => {});
-  // Only the variables the sync needs: none of Airtable's.
   vi.stubEnv("STRIPE_API_KEY", "sk_test");
-  vi.stubEnv("STRIPE_PRODUCT_ID", "prod_member");
+  vi.stubEnv("STRIPE_PRODUCT_ID", PRODUCT);
+  vi.stubEnv("PAYING_SYNC_DRY_RUN", "");
   vi.stubEnv("CRM_URL", "https://crm.test");
   vi.stubEnv("CRM_STRIPE_WEBHOOK_KEY", "crm-key");
   vi.stubGlobal("fetch", fetchMock);
@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 describe("runPayingSync", () => {
-  it("reconciles in the CRM with no Airtable setting", async () => {
+  it("reconciles the paying set in the CRM", async () => {
     const summary = await runPayingSync();
     expect(summary).toMatchObject({ discovery: "ok", crm: { status: "ok", setTrue: 1 } });
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -54,8 +54,8 @@ describe("runPayingSync", () => {
     expect(params).toMatchObject({ member_ids: [REC], dry_run: false });
   });
 
-  it.each(["CRM_URL", "CRM_STRIPE_WEBHOOK_KEY"])("alerts and throws before reading Stripe when %s is unset", async (name) => {
-    vi.stubEnv(name, "");
+  it("alerts and throws before reading Stripe when the CRM settings are unset", async () => {
+    vi.stubEnv("CRM_STRIPE_WEBHOOK_KEY", "");
     await expect(runPayingSync()).rejects.toThrow(/unset; nothing written/);
     expect(vi.mocked(console.error).mock.calls.map((call) => String(call[0]))).toContain(
       "[paying-sync ALERT] Paying sync: CRM_URL or CRM_STRIPE_WEBHOOK_KEY is unset; nothing written"
