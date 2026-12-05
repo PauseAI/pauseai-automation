@@ -2,8 +2,7 @@ import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reconcilePayingInCrm, type ReconcileResult } from "../lib/crm";
 import { memberIdsBySubscription, paginate, syncPaying, type Page, type SyncDeps } from "../lib/paying-sync";
-import type { AirtableRowSet } from "../lib/airtable-paying";
-import { MEM, MEM2, PRODUCT, REC, REC2, TALLY, TALLY2, fakeClock, session, subscription } from "./helpers";
+import { MEM, MEM2, PRODUCT, REC, REC2, TALLY, TALLY2, session, subscription } from "./helpers";
 
 async function* from<T>(items: T[]) {
   yield* items;
@@ -22,12 +21,6 @@ const okReconcile = (fields: Partial<ReconcileResult> = {}): ReconcileResult => 
 
 function deps(overrides: Partial<SyncDeps> = {}) {
   const reconcile = vi.fn(async (_ids: string[], _options: { dryRun: boolean; deadline: number }) => okReconcile());
-  const airtable = {
-    listPage: vi.fn(async (kind: AirtableRowSet, _offset: string | undefined) => ({
-      records: kind === "ticked" ? [{ id: REC2 }] : [],
-    })),
-    setPaying: vi.fn(async (_id: string, _paying: boolean) => "ok" as const),
-  };
   const alert = vi.fn();
   const d: SyncDeps = {
     productId: PRODUCT,
@@ -41,14 +34,12 @@ function deps(overrides: Partial<SyncDeps> = {}) {
     listSessions: () =>
       from([session("cs_1", "sub_1", REC), session("cs_2", "sub_2", REC2), session("cs_3", "sub_3", MEM), session("cs_4", "sub_4", MEM2)]),
     reconcile,
-    airtable,
     dryRun: false,
     deadline: Infinity,
     alert,
-    clock: fakeClock(),
     ...overrides,
   };
-  return { d, reconcile, airtable, alert };
+  return { d, reconcile, alert };
 }
 
 beforeEach(() => {
@@ -84,30 +75,22 @@ describe("paginate and memberIdsBySubscription", () => {
 });
 
 describe("syncPaying", () => {
-  it("sends the whole paying set to the CRM and diffs Airtable", async () => {
-    const { d, reconcile, airtable, alert } = deps();
+  it("sends the whole paying set, record and signup ids alike, to the CRM", async () => {
+    const { d, reconcile, alert } = deps();
     const summary = await syncPaying(d);
     expect(reconcile).toHaveBeenCalledOnce();
     expect(reconcile.mock.calls[0][0].sort()).toEqual([MEM, REC].sort());
     expect(reconcile.mock.calls[0][1]).toMatchObject({ dryRun: false, unmappedPaying: 0 });
-    expect(airtable.setPaying.mock.calls).toEqual([
-      [REC, true],
-      [REC2, false],
-    ]);
     expect(alert).not.toHaveBeenCalled();
     expect(summary.discovery).toBe("ok");
     expect(logged("log").some((line) => /3 members, 2 paying/.test(line))).toBe(true);
   });
 
-  it("in a dry run calls reconcile with dry_run and writes nothing to Airtable", async () => {
-    const { d, reconcile, airtable } = deps({ dryRun: true });
+  it("in a dry run calls reconcile with dry_run and logs the CRM's answer", async () => {
+    const { d, reconcile } = deps({ dryRun: true });
     await syncPaying(d);
     expect(reconcile.mock.calls[0][1]).toMatchObject({ dryRun: true });
-    expect(airtable.setPaying).not.toHaveBeenCalled();
-    const lines = logged("log");
-    expect(lines.some((line) => line.includes(`would tick ["${REC}"], untick ["${REC2}"]`))).toBe(true);
-    expect(lines.some((line) => line.includes(`ticked now: ["${REC2}"]`))).toBe(true);
-    expect(lines.some((line) => line.includes("CiviCRM answer:"))).toBe(true);
+    expect(logged("log").some((line) => line.includes("CiviCRM answer:"))).toBe(true);
   });
 
   it("writes nothing and alerts when listing from Stripe runs past the deadline", async () => {
@@ -116,7 +99,7 @@ describe("syncPaying", () => {
       now += 400_000;
       return { data: [subscription("sub_1", "active")], has_more: true };
     });
-    const { d, reconcile, airtable, alert } = deps({
+    const { d, reconcile, alert } = deps({
       deadline: 1_000_000,
       listSubscriptions: (deadline) => paginate(pages, deadline, () => now),
     });
@@ -124,7 +107,6 @@ describe("syncPaying", () => {
     expect(pages).toHaveBeenCalledTimes(3);
     expect(summary.discovery).toBe("failed");
     expect(reconcile).not.toHaveBeenCalled();
-    expect(airtable.listPage).not.toHaveBeenCalled();
     expect(alert).toHaveBeenCalledOnce();
   });
 
@@ -134,20 +116,19 @@ describe("syncPaying", () => {
       now += 1_100_000;
       return { data: [subscription("sub_1", "active")], has_more: false };
     });
-    const { d, reconcile, airtable, alert } = deps({
+    const { d, reconcile, alert } = deps({
       deadline: 1_000_000,
-      clock: { now: () => now, sleep: async () => {} },
+      now: () => now,
       listSubscriptions: (deadline) => paginate(pages, deadline, () => now),
     });
     const summary = await syncPaying(d);
     expect(summary.discovery).toBe("failed");
     expect(reconcile).not.toHaveBeenCalled();
-    expect(airtable.listPage).not.toHaveBeenCalled();
     expect(alert).toHaveBeenCalledOnce();
   });
 
   it("writes nothing and alerts when listing from Stripe fails", async () => {
-    const { d, reconcile, airtable, alert } = deps({
+    const { d, reconcile, alert } = deps({
       listSessions: () =>
         paginate(async () => {
           throw new Error("stripe down");
@@ -155,15 +136,13 @@ describe("syncPaying", () => {
     });
     await syncPaying(d);
     expect(reconcile).not.toHaveBeenCalled();
-    expect(airtable.listPage).not.toHaveBeenCalled();
     expect(alert).toHaveBeenCalledOnce();
   });
 
-  it("alerts on a CRM refusal and still syncs Airtable", async () => {
-    const { d, airtable, alert, reconcile } = deps();
+  it("alerts on a CRM refusal", async () => {
+    const { d, alert, reconcile } = deps();
     reconcile.mockResolvedValueOnce(okReconcile({ status: "refused", reason: "too_many_removals" }));
     await syncPaying(d);
-    expect(airtable.setPaying).toHaveBeenCalled();
     expect(alert.mock.calls[0][0]).toMatch(/CiviCRM refused \(too_many_removals\)/);
   });
 
@@ -179,7 +158,7 @@ describe("syncPaying", () => {
       listSubscriptions: () => from([subscription("sub_1", "active"), subscription("sub_lost", "active")]),
     });
     await syncPaying(d);
-    expect(vi.mocked(d.reconcile!).mock.calls[0][1]).toMatchObject({ unmappedPaying: 1 });
+    expect(vi.mocked(d.reconcile).mock.calls[0][1]).toMatchObject({ unmappedPaying: 1 });
     expect(logged("log").some((line) => /1 unmapped subscriptions, 1 of them paying \["sub_lost"\]/.test(line))).toBe(true);
     expect(alert.mock.calls[0][0]).toMatch(/1 paying subscriptions without a member id/);
   });
@@ -205,45 +184,6 @@ describe("syncPaying", () => {
     reconcile.mockResolvedValueOnce(okReconcile({ failed: [{ contact_id: 5, reason: "exception" }] }));
     await syncPaying(d);
     expect(alert.mock.calls[0][0]).toMatch(/1 CiviCRM writes failed/);
-  });
-
-  it("alerts on a broken Airtable merge path, naming the row", async () => {
-    const { d, alert, airtable } = deps();
-    d.airtable.listPage = async (kind) => ({
-      records: kind === "ticked" ? [{ id: REC2 }] : [{ id: REC, mergedInto: [REC2, MEM2] }],
-    });
-    await syncPaying(d);
-    expect(airtable.setPaying).not.toHaveBeenCalled();
-    expect(alert.mock.calls[0][0]).toMatch(new RegExp(`merge paths .*${REC}; no row unticked`));
-  });
-
-  it("passes the untick override to the Airtable sync", async () => {
-    const many = Array.from({ length: 30 }, (_, i) => "rec" + String(i).padStart(14, "0"));
-    const { d, alert, airtable } = deps({ allowAirtableRemovals: true });
-    d.airtable.listPage = async (kind) => ({ records: kind === "ticked" ? many.map((id) => ({ id })) : [] });
-    await syncPaying(d);
-    expect(airtable.setPaying).toHaveBeenCalledTimes(31);
-    expect(alert).not.toHaveBeenCalled();
-  });
-
-  it("alerts when Airtable refuses the unticks", async () => {
-    const many = Array.from({ length: 30 }, (_, i) => "rec" + String(i).padStart(14, "0"));
-    const { d, alert } = deps();
-    d.airtable.listPage = async (kind) => ({ records: kind === "ticked" ? many.map((id) => ({ id })) : [] });
-    await syncPaying(d);
-    expect(alert.mock.calls[0][0]).toMatch(/Airtable refused/);
-  });
-
-  it("without CRM settings writes Airtable only and skips signup ids with one log line", async () => {
-    const { d, airtable, alert } = deps({ reconcile: null });
-    await syncPaying(d);
-    expect(airtable.setPaying.mock.calls).toEqual([
-      [REC, true],
-      [REC2, false],
-    ]);
-    const lines = vi.mocked(console.warn).mock.calls.filter((call) => String(call[0]).includes("skipped 1 signup ids"));
-    expect(lines).toHaveLength(1);
-    expect(alert).not.toHaveBeenCalled();
   });
 
   it("writes when only canceled subscriptions name Tally ids, logging each as unmapped", async () => {

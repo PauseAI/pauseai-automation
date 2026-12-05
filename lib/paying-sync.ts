@@ -1,15 +1,6 @@
 import type Stripe from "stripe";
-import {
-  pacedAirtableRequests,
-  realClock,
-  syncAirtablePaying,
-  DeadlineError,
-  type AirtableClock,
-  type AirtablePayingStore,
-  type AirtableResult,
-} from "./airtable-paying";
 import { hasUnresolved, type ReconcileOptions, type ReconcileResult } from "./crm";
-import { buildPayingSet, memberIdKind, type PayingSet } from "./payment-status";
+import { buildPayingSet, type PayingSet } from "./payment-status";
 
 export interface Page<T> {
   data: T[];
@@ -24,7 +15,7 @@ export async function* paginate<T extends { id: string }>(
 ): AsyncGenerator<T> {
   let startingAfter: string | undefined;
   for (;;) {
-    if (now() >= deadline) throw new DeadlineError("Deadline passed while listing from Stripe");
+    if (now() >= deadline) throw new Error("Deadline passed while listing from Stripe");
     const page = await fetchPage(startingAfter);
     yield* page.data;
     if (!page.has_more || page.data.length === 0) return;
@@ -52,30 +43,21 @@ export interface SyncDeps {
   /** Both list from Stripe and must reject once `deadline` has passed (see paginate). */
   listSubscriptions: (deadline: number) => AsyncIterable<Stripe.Subscription>;
   listSessions: (deadline: number) => AsyncIterable<SessionRef>;
-  /** Null when the CRM settings are unset. */
-  reconcile: ((memberIds: string[], options: ReconcileOptions) => Promise<ReconcileResult>) | null;
-  airtable: AirtablePayingStore;
+  reconcile: (memberIds: string[], options: ReconcileOptions) => Promise<ReconcileResult>;
   dryRun: boolean;
-  /** Lifts Airtable's untick guard (PAYING_SYNC_AIRTABLE_ALLOW_REMOVALS_UNTIL). */
-  allowAirtableRemovals?: boolean;
   deadline: number;
   alert: (message: string) => void;
-  clock?: AirtableClock;
+  now?: () => number;
 }
 
-export interface SyncSummary {
-  dryRun: boolean;
-  discovery: "ok" | "failed";
-  set?: PayingSet;
-  crm: ReconcileResult | "skipped" | "failed";
-  airtable: AirtableResult | "failed";
-}
+export type SyncSummary =
+  | { dryRun: boolean; discovery: "failed" }
+  | { dryRun: boolean; discovery: "ok"; set: PayingSet; crm: ReconcileResult | "failed" };
 
 /**
- * Makes CiviCRM and Airtable hold exactly the members who pay now, as Stripe
- * says: the whole paying set goes to the CRM in one reconcile, and Airtable
- * gets the difference to its ticked rows. If listing from Stripe fails or runs
- * past the deadline, nothing is written.
+ * Makes CiviCRM hold exactly the members who pay now, as Stripe says: the
+ * whole paying set goes to the CRM in one reconcile. If listing from Stripe
+ * fails or runs past the deadline, nothing is written.
  */
 export async function syncPaying(deps: SyncDeps): Promise<SyncSummary> {
   const tag = deps.dryRun ? "Paying sync (dry run)" : "Paying sync";
@@ -85,12 +67,12 @@ export async function syncPaying(deps: SyncDeps): Promise<SyncSummary> {
     for await (const subscription of deps.listSubscriptions(deps.deadline)) subscriptions.push(subscription);
     const sessionIds = await memberIdsBySubscription(deps.listSessions(deps.deadline));
     // paginate checks the deadline before each page, so a last page can still end past it.
-    if ((deps.clock ?? realClock).now() >= deps.deadline) throw new DeadlineError("Deadline passed listing from Stripe");
+    if ((deps.now ?? Date.now)() >= deps.deadline) throw new Error("Deadline passed while listing from Stripe");
     set = buildPayingSet(subscriptions, sessionIds, deps.productId);
   } catch (error) {
     console.error(`${tag}: listing from Stripe failed, nothing written:`, error);
     deps.alert(`${tag}: listing from Stripe failed or ran past the deadline; nothing written`);
-    return { dryRun: deps.dryRun, discovery: "failed", crm: "skipped", airtable: "failed" };
+    return { dryRun: deps.dryRun, discovery: "failed" };
   }
   for (const { subscription, ids } of set.conflicting) {
     console.warn(`${tag}: subscription ${subscription}: checkout sessions name different ids ${JSON.stringify(ids)}`);
@@ -107,86 +89,41 @@ export async function syncPaying(deps: SyncDeps): Promise<SyncSummary> {
   const metadataIds = new Set(set.invalidMetadata.map(({ id }) => id));
   for (const id of set.invalid) if (!metadataIds.has(id)) console.warn(`${tag}: member id of no known shape: ${truncated(id)}`);
 
-  const paying = [...set.paying];
-  const payingRecordIds = new Set(paying.filter((id) => memberIdKind(id) === "airtable"));
-  if (!deps.reconcile) {
-    const signups = paying.length - payingRecordIds.size;
-    console.warn(`${tag}: CRM settings unset, writing Airtable only; skipped ${signups} signup ids`);
-  }
-
-  const airtableRequest = pacedAirtableRequests(deps.deadline, deps.clock);
-  const [crm, airtable] = await Promise.all([
-    deps.reconcile
-      ? deps.reconcile(paying, {
-          dryRun: deps.dryRun,
-          deadline: deps.deadline,
-          unmappedPaying: set.unmappedPaying.length,
-        }).catch((error) => {
-          console.error(`${tag}: CiviCRM reconcile failed:`, error);
-          return "failed" as const;
-        })
-      : ("skipped" as const),
-    syncAirtablePaying(payingRecordIds, deps.airtable, {
+  const crm = await deps
+    .reconcile([...set.paying], {
       dryRun: deps.dryRun,
-      allowRemovals: deps.allowAirtableRemovals,
-      request: airtableRequest,
-    }).catch((error) => {
-      console.error(`${tag}: Airtable sync failed:`, error);
+      deadline: deps.deadline,
+      unmappedPaying: set.unmappedPaying.length,
+    })
+    .catch((error) => {
+      console.error(`${tag}: CiviCRM reconcile failed:`, error);
       return "failed" as const;
-    }),
-  ]);
+    });
 
   const crmLine =
     typeof crm === "string"
       ? crm
       : `${crm.status}${crm.reason ? ` (${crm.reason})` : ""}, ${crm.setTrue} set paying, ${crm.setFalse} cleared, ` +
         `${crm.failed.length} failed`;
-  const airtableLine =
-    typeof airtable === "string"
-      ? airtable
-      : `${airtable.status}, ${airtable.ticked} ticked, ${airtable.redirected.length} redirected to merge survivors, ` +
-        `${airtable.brokenMerges.length} broken merge paths, ` +
-        `${airtable.toTick.length} to tick, ${airtable.toUntick.length} to untick` +
-        `${airtable.removalsAllowed ? " (untick guard lifted)" : ""}, ${airtable.written} written, ` +
-        `${airtable.notFound.length} skipped (not found), ${airtable.failed} failed`;
   console.log(
     `${tag}: ${set.members} members, ${set.paying.size} paying, ${set.conflicting.length} with conflicting ids, ` +
       `${set.unmapped.length} unmapped subscriptions, ${set.unmappedPaying.length} of them paying ` +
-      `${JSON.stringify(set.unmappedPaying)}, ${set.invalid.length} invalid ids. CiviCRM: ${crmLine}. Airtable: ${airtableLine}.`
+      `${JSON.stringify(set.unmappedPaying)}, ${set.invalid.length} invalid ids. CiviCRM: ${crmLine}.`
   );
   if (typeof crm === "object") {
     console.log(`${tag}: CiviCRM unresolved: ${JSON.stringify(crm.unresolved)}`);
     if (crm.failed.length > 0) console.error(`${tag}: CiviCRM failed writes: ${JSON.stringify(crm.failed)}`);
   }
-  if (typeof airtable === "object") {
-    for (const { from, to } of airtable.redirected) console.log(`${tag}: Airtable row ${from} was merged into ${to}`);
-    if (airtable.notFound.length > 0) {
-      console.warn(`${tag}: Airtable records not found, skipped: ${airtable.notFound.join(", ")}`);
-    }
-  }
-  if (deps.dryRun) {
-    // Everything a person needs to review before the first real run.
-    if (typeof crm === "object") console.log(`${tag}: CiviCRM answer: ${JSON.stringify(crm.answer)}`);
-    if (typeof airtable === "object") {
-      console.log(`${tag}: Airtable ticked now: ${JSON.stringify(airtable.tickedIds)}`);
-      console.log(`${tag}: Airtable would tick ${JSON.stringify(airtable.toTick)}, untick ${JSON.stringify(airtable.toUntick)}`);
-    }
-  }
+  if (deps.dryRun && typeof crm === "object") console.log(`${tag}: CiviCRM answer: ${JSON.stringify(crm.answer)}`);
 
-  // A payer the stores do not record must never be silent.
+  // A payer the CRM does not record must never be silent.
   const problems = [
     ...(set.unmappedPaying.length > 0 ? [`${set.unmappedPaying.length} paying subscriptions without a member id`] : []),
     ...(crm === "failed" ? ["CiviCRM failed"] : []),
     ...(typeof crm === "object" && crm.status !== "ok" ? [`CiviCRM ${crm.status} (${crm.reason})`] : []),
     ...(typeof crm === "object" && hasUnresolved(crm.unresolved) ? ["CiviCRM could not resolve some paying ids"] : []),
     ...(typeof crm === "object" && crm.failed.length > 0 ? [`${crm.failed.length} CiviCRM writes failed`] : []),
-    ...(airtable === "failed" ? ["Airtable failed"] : []),
-    ...(typeof airtable === "object" && airtable.status !== "ok" ? [`Airtable ${airtable.status}`] : []),
-    ...(typeof airtable === "object" && airtable.failed > 0 ? [`${airtable.failed} Airtable writes failed`] : []),
-    ...(typeof airtable === "object" && airtable.brokenMerges.length > 0
-      ? [`Airtable merge paths that end on no single survivor, from ${airtable.brokenMerges.join(", ")}; no row unticked`]
-      : []),
   ];
   if (problems.length > 0) deps.alert(`${tag}: ${problems.join("; ")}`);
-  return { dryRun: deps.dryRun, discovery: "ok", set, crm, airtable };
+  return { dryRun: deps.dryRun, discovery: "ok", set, crm };
 }

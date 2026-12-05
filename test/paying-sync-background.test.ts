@@ -21,9 +21,15 @@ describe("paying-sync-background", () => {
     await expect(call()).rejects.toThrow(/discovery failed/);
   });
 
+  it("throws when the run throws, so the failure shows", async () => {
+    vi.stubEnv("STRIPE_API_KEY", "sk_test");
+    runPayingSync.mockRejectedValueOnce(new Error("CRM settings unset"));
+    await expect(call()).rejects.toThrow(/CRM settings unset/);
+  });
+
   it("returns normally otherwise", async () => {
     vi.stubEnv("STRIPE_API_KEY", "sk_test");
-    runPayingSync.mockResolvedValueOnce({ discovery: "ok", crm: "failed", airtable: "failed" });
+    runPayingSync.mockResolvedValueOnce({ discovery: "ok", crm: "failed" });
     await expect(call()).resolves.toBeUndefined();
   });
 
