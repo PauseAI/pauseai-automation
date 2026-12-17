@@ -50,19 +50,25 @@ it("bounds the nightly overlap and makes historical replay explicit", async () =
   const { checkoutWindow } = await import("../lib/donation-sync-live");
   const now = Date.parse("2026-12-18T00:00:00Z");
   const start = "2026-12-02";
-  expect(checkoutWindow(start, now, false).gte).toBe(now / 1000 - 7 * 86400);
-  expect(checkoutWindow(start, now, true).gte).toBe(Date.parse(start) / 1000);
-  expect(checkoutWindow("2026-12-17", now, false).gte).toBe(now / 1000 - 86400);
-  expect(() => checkoutWindow("2026-02-31", now, true)).toThrow();
+  expect(checkoutWindow("2026-01-01", now, false)?.gte).toBe(now / 1000 - 35 * 86400);
+  expect(checkoutWindow(start, now, true)?.gte).toBe(Date.parse(start) / 1000);
+  expect(checkoutWindow("2026-12-17", now, false)?.gte).toBe(now / 1000 - 86400);
+  expect(checkoutWindow("2026-12-19", now, false)).toBeNull();
+  expect(() => checkoutWindow("2026-02-31", now, true)).toThrow(/YYYY-MM-DD/);
 });
 
-it("posts only the minimal donation and fails on a refused write", async () => {
+it("posts only the minimal donation and keeps going past a failed one", async () => {
   const { deliverDonations } = await import("../lib/donation-sync-live");
-  async function* rows() { yield expected; }
-  const send = vi.fn().mockResolvedValueOnce({ status: "ok" }).mockResolvedValueOnce({ status: "refused" });
-  expect(await deliverDonations(rows(), send, Infinity)).toBe(1);
-  expect(send).toHaveBeenCalledWith(expected);
-  await expect(deliverDonations(rows(), send, Infinity)).rejects.toThrow(/refused/);
+  async function* rows() { yield expected; yield expected; yield expected; }
+  const ok = vi.fn().mockResolvedValue({ status: "ok" });
+  expect(await deliverDonations(rows(), ok, Infinity)).toBe(3);
+  expect(ok).toHaveBeenCalledWith(expected);
+  const mixed = vi.fn()
+    .mockRejectedValueOnce(new Error("CiviCRM PauseaiPayingMember/donate answered HTTP 500"))
+    .mockResolvedValueOnce({ status: "refused" })
+    .mockResolvedValueOnce({ status: "ok" });
+  await expect(deliverDonations(rows(), mixed, Infinity)).rejects.toThrow("2 checkouts failed, 1 submitted");
+  expect(mixed).toHaveBeenCalledTimes(3);
 });
 
 it("stays disabled by default and separates the two scheduled jobs", async () => {
