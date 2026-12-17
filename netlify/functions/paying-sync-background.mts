@@ -9,7 +9,7 @@ import { SYNC_TOKEN_HEADER, isSyncTokenValid } from "../../lib/sync-trigger";
 export const config = { background: true };
 
 export default async (request: Request) => {
-  if (!isSyncTokenValid(request.headers.get(SYNC_TOKEN_HEADER), requireEnv("STRIPE_API_KEY"))) {
+  if (!isSyncTokenValid(request.headers.get(SYNC_TOKEN_HEADER), requireEnv("STRIPE_API_KEY"), "paying-sync")) {
     console.warn("Paying sync refused: bad token");
     return;
   }

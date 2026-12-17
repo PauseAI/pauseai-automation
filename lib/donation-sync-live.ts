@@ -1,16 +1,13 @@
-import Stripe from "stripe";
-import { callCrm, crmConfigFromEnv } from "./crm";
-import { listDonations, type Donation } from "./donation-sync";
+import { DONATE_TIMEOUT_MS, callCrm, crmConfigFromEnv } from "./crm";
+import { DonationSyncError, listDonations, type Donation } from "./donation-sync";
 import { requireEnv } from "./env";
+import { RUN_BUDGET_MS, stripeFromEnv } from "./paying-sync-live";
 
 const DAY = 86400;
 // Bank debits (SEPA, Bacs, ACH) can settle days after checkout; the CRM ignores repeats.
 const OVERLAP_DAYS = 35;
 
-/** Carries only the job's own fixed wording, so it is safe to log. */
-export class DonationSyncError extends Error {}
-
-/** Null before the approved start day, so enabling ahead of it is quiet. Never reaches before the start. */
+/** Null before the approved start day, so enabling ahead of it is quiet. */
 export function checkoutWindow(start: string, now: number, backfill: boolean) {
   const first = Date.parse(start + "T00:00:00Z");
   if (!Number.isFinite(first) || new Date(first).toISOString().slice(0, 10) !== start) {
@@ -29,14 +26,19 @@ export async function deliverDonations(
 ): Promise<number> {
   let submitted = 0;
   let failed = 0;
-  for await (const gift of gifts) {
-    if (Date.now() >= deadline) throw new DonationSyncError(`Timed out after ${submitted} submitted, ${failed} failed`);
-    try {
-      if ((await send(gift)).status === "ok") submitted++;
-      else failed++;
-    } catch {
-      failed++;
+  try {
+    for await (const gift of gifts) {
+      if (Date.now() >= deadline) throw new DonationSyncError(`Timed out after ${submitted} submitted, ${failed} failed`);
+      try {
+        if ((await send(gift)).status === "ok") submitted++;
+        else failed++;
+      } catch {
+        failed++;
+      }
     }
+  } catch (error) {
+    if (error instanceof DonationSyncError) throw error;
+    throw new DonationSyncError(`Listing from Stripe failed or ran past the deadline after ${submitted} submitted`);
   }
   if (failed > 0) throw new DonationSyncError(`${failed} checkouts failed, ${submitted} submitted`);
   return submitted;
@@ -49,12 +51,7 @@ export async function runDonationSync(): Promise<number> {
   const now = Date.now();
   const window = checkoutWindow(requireEnv("DONATION_SYNC_START"), now, process.env.DONATION_BACKFILL === "1");
   if (!window) return 0;
-  const deadline = now + 12 * 60_000;
-  const stripe = new Stripe(requireEnv("STRIPE_API_KEY"), {
-    apiVersion: "2025-04-30.basil" as Stripe.LatestApiVersion,
-    timeout: 20_000,
-    maxNetworkRetries: 2,
-  });
-  const gifts = listDonations(stripe, requireEnv("STRIPE_DONATION_PRODUCT_ID"), window, deadline);
-  return deliverDonations(gifts, gift => callCrm(crm, "PauseaiPayingMember/donate", gift, 30_000), deadline);
+  const deadline = now + RUN_BUDGET_MS;
+  const gifts = listDonations(stripeFromEnv(), requireEnv("STRIPE_DONATION_PRODUCT_ID"), window, deadline);
+  return deliverDonations(gifts, gift => callCrm(crm, "PauseaiPayingMember/donate", gift, DONATE_TIMEOUT_MS), deadline);
 }

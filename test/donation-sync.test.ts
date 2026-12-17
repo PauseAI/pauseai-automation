@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 import { donationFromSession, listDonations } from "../lib/donation-sync";
+import { checkoutWindow, deliverDonations, runDonationSync } from "../lib/donation-sync-live";
+import { isSyncTokenValid, syncToken } from "../lib/sync-trigger";
 
 function checkout() {
   return {
@@ -47,7 +49,6 @@ it("paginates past unrelated sessions with a fixed checkout window", async () =>
 });
 
 it("bounds the nightly overlap and makes historical replay explicit", async () => {
-  const { checkoutWindow } = await import("../lib/donation-sync-live");
   const now = Date.parse("2026-12-18T00:00:00Z");
   const start = "2026-12-02";
   expect(checkoutWindow("2026-01-01", now, false)?.gte).toBe(now / 1000 - 35 * 86400);
@@ -58,7 +59,6 @@ it("bounds the nightly overlap and makes historical replay explicit", async () =
 });
 
 it("posts only the minimal donation and keeps going past a failed one", async () => {
-  const { deliverDonations } = await import("../lib/donation-sync-live");
   async function* rows() { yield expected; yield expected; yield expected; }
   const ok = vi.fn().mockResolvedValue({ status: "ok" });
   expect(await deliverDonations(rows(), ok, Infinity)).toBe(3);
@@ -72,14 +72,18 @@ it("posts only the minimal donation and keeps going past a failed one", async ()
 });
 
 it("stays disabled by default and separates the two scheduled jobs", async () => {
-  const { runDonationSync } = await import("../lib/donation-sync-live");
-  const { isSyncTokenValid, syncToken } = await import("../lib/sync-trigger");
   vi.stubEnv("DONATION_SYNC_ENABLED", undefined);
   try {
     expect(await runDonationSync()).toBe(0);
-    expect(isSyncTokenValid(syncToken("test"), "test", "donation-sync")).toBe(false);
+    expect(isSyncTokenValid(syncToken("test", "paying-sync"), "test", "donation-sync")).toBe(false);
     expect(isSyncTokenValid(syncToken("test", "donation-sync"), "test", "donation-sync")).toBe(true);
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("reports a failed Stripe listing in its own words, without Stripe's message", async () => {
+  async function* rows(): AsyncGenerator<typeof expected> { yield expected; throw new Error("No such checkout: donor@example.org"); }
+  const ok = vi.fn().mockResolvedValue({ status: "ok" });
+  await expect(deliverDonations(rows(), ok, Infinity)).rejects.toThrow("Listing from Stripe failed or ran past the deadline after 1 submitted");
 });
