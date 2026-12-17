@@ -1,5 +1,4 @@
-// CiviCRM's API4 actions for paying status, called with the key of the CRM's
-// `stripe-webhook` API account, which may call nothing else.
+// CiviCRM API4 calls using the Stripe service account.
 const API_PATH = "/civicrm/ajax/api4/";
 // One reconcile call writes every difference. Cloudflare in front of the CRM
 // cuts a request at 100 s; the CRM finishes a write even after the caller

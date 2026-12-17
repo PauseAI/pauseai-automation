@@ -5,12 +5,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 // no extra secret is needed and the key itself never travels.
 export const SYNC_TOKEN_HEADER = "x-paying-sync-token";
 
-export function syncToken(stripeApiKey: string): string {
-  return createHmac("sha256", stripeApiKey).update("paying-sync").digest("hex");
+export function syncToken(stripeApiKey: string, job: "paying-sync" | "donation-sync" = "paying-sync"): string {
+  return createHmac("sha256", stripeApiKey).update(job).digest("hex");
 }
 
-export function isSyncTokenValid(received: string | null, stripeApiKey: string): boolean {
-  const expected = new TextEncoder().encode(syncToken(stripeApiKey));
+export function isSyncTokenValid(received: string | null, stripeApiKey: string, job: "paying-sync" | "donation-sync" = "paying-sync"): boolean {
+  const expected = new TextEncoder().encode(syncToken(stripeApiKey, job));
   const actual = new TextEncoder().encode(received ?? "");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }

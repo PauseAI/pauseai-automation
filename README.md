@@ -38,3 +38,9 @@ Accepted limits:
 - Members marked paying by hand, without a Stripe subscription, are cleared.
 
 Run the unit tests with `pnpm test`.
+
+## One-off donations (disabled by default)
+
+After legal review, notice and CRM upgrade 1105, set STRIPE_DONATION_PRODUCT_ID to the one-off gift product and DONATION_SYNC_START to the earliest approved checkout creation date (YYYY-MM-DD UTC). Set DONATION_SYNC_ENABLED=1 to run at 15:30 UTC using the existing Stripe and CRM settings. Set it back to 0 to stop. The job submits checkout ID, checkout email and UTC charge date for paid, captured, single-product gifts to PauseaiPayingMember.donate. It sends no amounts or campaign tags. The CRM keeps the first unique live Member match per checkout. Logs count submissions including repeats, never matches.
+
+Daily runs revisit seven days of checkouts. For an approved backfill, an outage longer than the overlap or a later settlement, set DONATION_BACKFILL=1 for one run and restore 0 after success. This rechecks previously unmatched emails against current records. Only replay history where that is appropriate. A retry preserves earlier writes. Fully refunded gifts are skipped at discovery, and later refunds do not retract recorded dates. A failed background job retries through Netlify. Check the function logs for failures and timeouts.
