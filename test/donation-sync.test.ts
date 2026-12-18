@@ -87,3 +87,14 @@ it("reports a failed Stripe listing in its own words, without Stripe's message",
   const ok = vi.fn().mockResolvedValue({ status: "ok" });
   await expect(deliverDonations(rows(), ok, Infinity)).rejects.toThrow("Listing from Stripe failed or ran past the deadline after 1 submitted");
 });
+
+it("the background function does nothing when disabled, even with no Stripe key set", async () => {
+  vi.stubEnv("DONATION_SYNC_ENABLED", undefined);
+  vi.stubEnv("STRIPE_API_KEY", undefined);
+  try {
+    const { default: handler } = await import("../netlify/functions/donation-sync-background.mjs");
+    await expect(handler(new Request("http://x", { method: "POST" }))).resolves.toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

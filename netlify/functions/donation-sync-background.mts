@@ -7,7 +7,8 @@ import { SYNC_TOKEN_HEADER, isSyncTokenValid } from "../../lib/sync-trigger";
 export const config = { background: true };
 
 export default async (request: Request) => {
-  if (request.method !== "POST") return;
+  // Off means inert: return before reading any credential, even for a direct POST.
+  if (process.env.DONATION_SYNC_ENABLED !== "1" || request.method !== "POST") return;
   if (!isSyncTokenValid(request.headers.get(SYNC_TOKEN_HEADER), requireEnv("STRIPE_API_KEY"), "donation-sync")) return;
   try {
     console.log("Donation checkouts submitted (including replays):", await runDonationSync());
