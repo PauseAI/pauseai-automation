@@ -6,7 +6,7 @@ vi.mock("../lib/paying-sync-live", () => ({ runPayingSync }));
 
 const call = async () => {
   const { default: handler } = await import("../netlify/functions/paying-sync-background.mjs");
-  return handler(new Request("http://x", { method: "POST", headers: { "x-paying-sync-token": syncToken("sk_test") } }));
+  return handler(new Request("http://x", { method: "POST", headers: { "x-paying-sync-token": syncToken("sk_test", "paying-sync") } }));
 };
 
 afterEach(() => {

@@ -6,7 +6,15 @@ import { paginate, syncPaying, type SyncSummary } from "./paying-sync";
 
 // Netlify stops a background function after 15 minutes. The whole run, Stripe
 // listing included, stays within this, so it can always log its summary.
-const RUN_BUDGET_MS = 12 * 60_000;
+export const RUN_BUDGET_MS = 12 * 60_000;
+
+export function stripeFromEnv(): Stripe {
+  return new Stripe(requireEnv("STRIPE_API_KEY"), {
+    apiVersion: "2025-04-30.basil" as Stripe.LatestApiVersion,
+    timeout: 20_000,
+    maxNetworkRetries: 2,
+  });
+}
 
 /** Runs the paying sync against Stripe and CiviCRM, configured from the environment. */
 export async function runPayingSync(): Promise<SyncSummary> {
@@ -17,11 +25,7 @@ export async function runPayingSync(): Promise<SyncSummary> {
     alert(message);
     throw new Error(message);
   }
-  const stripe = new Stripe(requireEnv("STRIPE_API_KEY"), {
-    apiVersion: "2025-04-30.basil" as Stripe.LatestApiVersion,
-    timeout: 20_000,
-    maxNetworkRetries: 2,
-  });
+  const stripe = stripeFromEnv();
 
   return syncPaying({
     productId: requireEnv("STRIPE_PRODUCT_ID"),

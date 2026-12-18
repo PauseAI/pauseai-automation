@@ -1,10 +1,11 @@
-// CiviCRM's API4 actions for paying status, called with the key of the CRM's
-// `stripe-webhook` API account, which may call nothing else.
+// CiviCRM API4 calls made with the key of the CRM's `stripe-webhook` API
+// account, which may call only PauseaiPayingMember.reconcile and donate.
 const API_PATH = "/civicrm/ajax/api4/";
 // One reconcile call writes every difference. Cloudflare in front of the CRM
 // cuts a request at 100 s; the CRM finishes a write even after the caller
 // gives up, and the next day's run picks up anything left.
 const RECONCILE_TIMEOUT_MS = 60_000;
+export const DONATE_TIMEOUT_MS = 30_000;
 // Only the production CRM sits behind Cloudflare Access; the service token goes nowhere else.
 const CF_ACCESS_ORIGIN = "https://crm.pauseai.info";
 // fetch refuses these in a header value with an error that quotes the value.
