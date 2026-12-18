@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 import { donationFromSession, listDonations } from "../lib/donation-sync";
-import { checkoutWindow, deliverDonations, runDonationSync } from "../lib/donation-sync-live";
+import { checkoutWindow, deliverDonations, donationProductIds, runDonationSync } from "../lib/donation-sync-live";
 import { isSyncTokenValid, syncToken } from "../lib/sync-trigger";
 
 function checkout() {
@@ -14,7 +14,7 @@ function checkout() {
   };
 }
 
-const read = (input: unknown) => donationFromSession(input as Stripe.Checkout.Session, "gift");
+const read = (input: unknown) => donationFromSession(input as Stripe.Checkout.Session, new Set(["gift", "gift_custom"]));
 const expected = { checkoutId: "cs_test", email: "donor@example.org", donatedOn: "1970-01-02" };
 
 it("returns only the checkout key, email and UTC charge day", () => {
@@ -26,6 +26,16 @@ it.each([{ mode: "subscription" }, { status: "open" }, { payment_status: "unpaid
   { line_items: { ...checkout().line_items, has_more: true } },
 ])("skips ineligible checkouts %j", (change) => {
   expect(read({ ...checkout(), ...change })).toBeNull();
+});
+
+it("accepts any of the configured gift products", () => {
+  expect(read({ ...checkout(), line_items: { has_more: false, data: [{ price: { product: { id: "gift_custom" } } }] } })).toEqual(expected);
+});
+
+it("reads a comma-separated product list and refuses anything else", () => {
+  expect([...donationProductIds("prod_A1, prod_B2,")]).toEqual(["prod_A1", "prod_B2"]);
+  expect(() => donationProductIds("prod_A1 prod_B2")).toThrow(/comma-separated/);
+  expect(() => donationProductIds(", ")).toThrow(/comma-separated/);
 });
 
 it("skips fully refunded charges and surfaces missing expansions", () => {
@@ -43,7 +53,7 @@ it("paginates past unrelated sessions with a fixed checkout window", async () =>
   const stripe = { checkout: { sessions: { list } } } as unknown as Stripe;
   const created = { gte: 0, lt: 90000 };
   const gifts = [];
-  for await (const gift of listDonations(stripe, "gift", created, Infinity)) gifts.push(gift);
+  for await (const gift of listDonations(stripe, new Set(["gift"]), created, Infinity)) gifts.push(gift);
   expect(gifts).toEqual([expected]);
   expect(list.mock.calls[1][0]).toMatchObject({ starting_after: "first", created });
 });

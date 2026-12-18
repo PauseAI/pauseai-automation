@@ -44,6 +44,13 @@ export async function deliverDonations(
   return submitted;
 }
 
+/** The fixed-amount and choose-your-amount payment links sit on separate Stripe products. */
+export function donationProductIds(list: string): ReadonlySet<string> {
+  const ids = new Set(list.split(",").map(id => id.trim()).filter(Boolean));
+  if (!ids.size || ![...ids].every(id => /^prod_[A-Za-z0-9]+$/.test(id))) throw new DonationSyncError("STRIPE_DONATION_PRODUCT_IDS must be comma-separated prod_ ids");
+  return ids;
+}
+
 export async function runDonationSync(): Promise<number> {
   if (process.env.DONATION_SYNC_ENABLED !== "1") return 0;
   const crm = crmConfigFromEnv();
@@ -52,6 +59,6 @@ export async function runDonationSync(): Promise<number> {
   const window = checkoutWindow(requireEnv("DONATION_SYNC_START"), now, process.env.DONATION_BACKFILL === "1");
   if (!window) return 0;
   const deadline = now + RUN_BUDGET_MS;
-  const gifts = listDonations(stripeFromEnv(), requireEnv("STRIPE_DONATION_PRODUCT_ID"), window, deadline);
+  const gifts = listDonations(stripeFromEnv(), donationProductIds(requireEnv("STRIPE_DONATION_PRODUCT_IDS")), window, deadline);
   return deliverDonations(gifts, gift => callCrm(crm, "PauseaiPayingMember/donate", gift, DONATE_TIMEOUT_MS), deadline);
 }

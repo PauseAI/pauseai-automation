@@ -13,13 +13,13 @@ type Session = Pick<Stripe.Checkout.Session, "id" | "status" | "mode" | "payment
 export class DonationSyncError extends Error {}
 
 /** The successful charge's UTC day, since checkout can start days earlier. */
-export function donationFromSession(session: Session, productId: string): Donation | null {
+export function donationFromSession(session: Session, productIds: ReadonlySet<string>): Donation | null {
   if (session.status !== "complete" || session.mode !== "payment" || session.payment_status !== "paid") return null;
   const items = session.line_items;
   if (!items) throw new DonationSyncError("Stripe returned a checkout without expanded line items");
   if (items.has_more || items.data.length !== 1) return null;
   const product = items.data[0].price?.product;
-  if ((typeof product === "string" ? product : product?.id) !== productId) return null;
+  if (!productIds.has((typeof product === "string" ? product : product?.id) ?? "")) return null;
   const intent = session.payment_intent;
   const charge = typeof intent === "object" && intent?.latest_charge;
   if (!charge || typeof charge === "string") throw new DonationSyncError("Stripe returned a checkout without an expanded charge");
@@ -30,7 +30,7 @@ export function donationFromSession(session: Session, productId: string): Donati
 }
 
 /** A caller can replay the window. The receiver must deduplicate by checkoutId. */
-export async function* listDonations(stripe: Stripe, productId: string, created: { gte: number; lt: number }, deadline: number) {
+export async function* listDonations(stripe: Stripe, productIds: ReadonlySet<string>, created: { gte: number; lt: number }, deadline: number) {
   const sessions = paginate<Stripe.Checkout.Session>(
     (starting_after) => stripe.checkout.sessions.list({
       status: "complete", created, starting_after, limit: 100,
@@ -38,7 +38,7 @@ export async function* listDonations(stripe: Stripe, productId: string, created:
     }), deadline
   );
   for await (const session of sessions) {
-    const gift = donationFromSession(session, productId);
+    const gift = donationFromSession(session, productIds);
     if (gift) yield gift;
   }
 }
