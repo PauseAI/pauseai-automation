@@ -92,6 +92,21 @@ it("stays disabled by default and separates the two scheduled jobs", async () =>
   }
 });
 
+it("refuses a missing product list in its own words, even before the start date", async () => {
+  vi.stubEnv("DONATION_SYNC_ENABLED", "1");
+  vi.stubEnv("CRM_URL", "https://crm.example");
+  vi.stubEnv("CRM_STRIPE_WEBHOOK_KEY", "key");
+  vi.stubEnv("DONATION_SYNC_START", "2999-01-01");
+  vi.stubEnv("STRIPE_DONATION_PRODUCT_IDS", undefined);
+  try {
+    await expect(runDonationSync()).rejects.toThrow(/STRIPE_DONATION_PRODUCT_IDS must be comma-separated/);
+    vi.stubEnv("STRIPE_DONATION_PRODUCT_IDS", "prod_A1");
+    expect(await runDonationSync()).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("reports a failed Stripe listing in its own words, without Stripe's message", async () => {
   async function* rows(): AsyncGenerator<typeof expected> { yield expected; throw new Error("No such checkout: donor@example.org"); }
   const ok = vi.fn().mockResolvedValue({ status: "ok" });

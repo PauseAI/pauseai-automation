@@ -55,10 +55,11 @@ export async function runDonationSync(): Promise<number> {
   if (process.env.DONATION_SYNC_ENABLED !== "1") return 0;
   const crm = crmConfigFromEnv();
   if (!crm) throw new DonationSyncError("CRM_URL or CRM_STRIPE_WEBHOOK_KEY is unset");
+  const productIds = donationProductIds(process.env.STRIPE_DONATION_PRODUCT_IDS ?? "");
   const now = Date.now();
   const window = checkoutWindow(requireEnv("DONATION_SYNC_START"), now, process.env.DONATION_BACKFILL === "1");
   if (!window) return 0;
   const deadline = now + RUN_BUDGET_MS;
-  const gifts = listDonations(stripeFromEnv(), donationProductIds(requireEnv("STRIPE_DONATION_PRODUCT_IDS")), window, deadline);
+  const gifts = listDonations(stripeFromEnv(), productIds, window, deadline);
   return deliverDonations(gifts, gift => callCrm(crm, "PauseaiPayingMember/donate", gift, DONATE_TIMEOUT_MS), deadline);
 }
