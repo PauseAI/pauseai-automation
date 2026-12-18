@@ -19,7 +19,8 @@ export function donationFromSession(session: Session, productIds: ReadonlySet<st
   if (!items) throw new DonationSyncError("Stripe returned a checkout without expanded line items");
   if (items.has_more || items.data.length !== 1) return null;
   const product = items.data[0].price?.product;
-  if (!productIds.has((typeof product === "string" ? product : product?.id) ?? "")) return null;
+  const productId = typeof product === "string" ? product : product?.id;
+  if (!productId || !productIds.has(productId)) return null;
   const intent = session.payment_intent;
   const charge = typeof intent === "object" && intent?.latest_charge;
   if (!charge || typeof charge === "string") throw new DonationSyncError("Stripe returned a checkout without an expanded charge");

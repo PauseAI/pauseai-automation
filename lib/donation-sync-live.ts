@@ -47,7 +47,9 @@ export async function deliverDonations(
 /** The fixed-amount and choose-your-amount payment links sit on separate Stripe products. */
 export function donationProductIds(list: string): ReadonlySet<string> {
   const ids = new Set(list.split(",").map(id => id.trim()).filter(Boolean));
-  if (!ids.size || ![...ids].every(id => /^prod_[A-Za-z0-9]+$/.test(id))) throw new DonationSyncError("STRIPE_DONATION_PRODUCT_IDS must be comma-separated prod_ ids");
+  if (!ids.size || [...ids].some(id => !/^prod_[A-Za-z0-9]+$/.test(id))) {
+    throw new DonationSyncError("STRIPE_DONATION_PRODUCT_IDS must be comma-separated prod_ ids");
+  }
   return ids;
 }
 
